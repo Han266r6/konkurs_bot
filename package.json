@@ -1,0 +1,12 @@
+{
+  "name": "telegram-giveaway-randomizer-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node bot.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

@@ -1,12 +1,14 @@
 services:
   - type: web
     name: telegram-giveaway-bot
-    runtime: python
+    runtime: node
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: python new_bot.py
+    buildCommand: npm install
+    startCommand: npm start
     envVars:
       - key: BOT_TOKEN
         sync: false
       - key: ADMIN_IDS
-        value: "6640701495"
+        sync: false
+      - key: DATA_PATH
+        value: ./data/giveaways.json
