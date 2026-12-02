@@ -2,7 +2,8 @@ import html
 import os
 import threading
 import time
-from flask import Flask
+import urllib.request
+from flask import Flask, request
 import telebot
 from telebot import types
 
@@ -15,18 +16,43 @@ ADMIN_IDS = {
     if x.strip().lstrip("-").isdigit()
 }
 PORT = int(os.environ.get("PORT", 10000))
+RENDER_URL = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
 
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN environment variable is required")
 
 db.init_db()
-bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
+bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML", threaded=False)
 app = Flask(__name__)
 
 
 @app.route("/")
+@app.route("/ping")
 def health():
     return "OK", 200
+
+
+@app.route("/webhook", methods=["POST"])
+def telegram_webhook():
+    json_str = request.get_data().decode("utf-8")
+    if not json_str:
+        return "Empty", 400
+    update = types.Update.de_json(json_str)
+    if update:
+        bot.process_new_updates([update])
+    return "OK", 200
+
+
+def keep_alive():
+    if not RENDER_URL:
+        return
+    ping_url = f"{RENDER_URL}/ping"
+    while True:
+        time.sleep(480)
+        try:
+            urllib.request.urlopen(ping_url, timeout=10).read()
+        except Exception:
+            pass
 
 
 def is_admin(user_id: int) -> bool:
@@ -44,13 +70,6 @@ def admin_keyboard():
 def cancel_keyboard():
     kb = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
     kb.row("❌ Отмена")
-    return kb
-
-
-def user_keyboard():
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True)
-    kb.row("🎉 Активные конкурсы", "✅ Моё участие")
-    kb.row("❓ Правила")
     return kb
 
 
@@ -172,19 +191,19 @@ def cmd_start(msg):
     if msg.chat.type != "private":
         return
     uid = msg.from_user.id
+    if not is_admin(uid):
+        bot.send_message(
+            uid,
+            "⛔ Доступ закрыт. Бот работает только для владельца.",
+            reply_markup=types.ReplyKeyboardRemove(),
+        )
+        return
     db.set_state(uid, "idle")
-    if is_admin(uid):
-        bot.send_message(
-            uid,
-            "👋 <b>Бот-рандомайзер готов.</b>\nИспользуйте готовые кнопки внизу экрана.",
-            reply_markup=admin_keyboard(),
-        )
-    else:
-        bot.send_message(
-            uid,
-            f"👋 Привет! Нажимайте кнопку под постом в канале для участия.\nВаш ID: <code>{uid}</code>",
-            reply_markup=user_keyboard(),
-        )
+    bot.send_message(
+        uid,
+        "👋 <b>Бот-рандомайзер готов.</b>\nИспользуйте готовые кнопки внизу экрана.",
+        reply_markup=admin_keyboard(),
+    )
 
 
 @bot.callback_query_handler(func=lambda c: True)
@@ -283,40 +302,13 @@ def on_callback(call):
 @bot.message_handler(func=lambda m: m.chat.type == "private")
 def on_private_message(msg):
     uid = msg.from_user.id
+    if not is_admin(uid):
+        return
+
     text = (msg.text or "").strip()
 
     if text == "🔄 Обновить меню":
         return cmd_start(msg)
-
-    if not is_admin(uid):
-        if text == "🎉 Активные конкурсы":
-            active = db.list_giveaways(active_only=True)
-            body = (
-                "\n".join(
-                    f"{i+1}. <b>{html.escape(g['title'])}</b> ({g['participants_count']} уч.)"
-                    for i, g in enumerate(active)
-                )
-                if active
-                else "Активных конкурсов пока нет."
-            )
-            bot.send_message(uid, body, reply_markup=user_keyboard())
-        elif text == "✅ Моё участие":
-            mine = db.get_user_participations(uid)
-            body = (
-                "\n".join(
-                    f"• {html.escape(r['title'])} — билет #{r['ticket_number']}" for r in mine
-                )
-                if mine
-                else "Вы ещё не участвуете ни в одном конкурсе."
-            )
-            bot.send_message(uid, body, reply_markup=user_keyboard())
-        else:
-            bot.send_message(
-                uid,
-                "Подпишитесь на каналы в посте и нажмите кнопку «Участвовать».",
-                reply_markup=user_keyboard(),
-            )
-        return
 
     if text == "❌ Отмена":
         db.set_state(uid, "idle")
@@ -459,13 +451,7 @@ def on_private_message(msg):
         execute_draw_and_dm(gw_id, int(text), uid)
 
 
-if __name__ == "__main__":
-    threading.Thread(
-        target=lambda: app.run(host="0.0.0.0", port=PORT, use_reloader=False),
-        daemon=True,
-    ).start()
-
-    bot.delete_webhook(drop_pending_updates=True)
+def setup_bot():
     bot.set_my_commands(
         [
             types.BotCommand("start", "Открыть меню с кнопками"),
@@ -475,10 +461,25 @@ if __name__ == "__main__":
             types.BotCommand("help", "Помощь"),
         ]
     )
+    if RENDER_URL:
+        bot.set_webhook(url=f"{RENDER_URL}/webhook")
 
-    while True:
-        try:
-            bot.infinity_polling(skip_pending=True, timeout=30, long_polling_timeout=25)
-        except Exception as err:
-            print(f"Polling retry after error: {err}")
-            time.sleep(3)
+
+if __name__ == "__main__":
+    if RENDER_URL:
+        threading.Timer(2.0, setup_bot).start()
+        threading.Thread(target=keep_alive, daemon=True).start()
+        app.run(host="0.0.0.0", port=PORT, use_reloader=False)
+    else:
+        threading.Thread(
+            target=lambda: app.run(host="0.0.0.0", port=PORT, use_reloader=False),
+            daemon=True,
+        ).start()
+        bot.delete_webhook(drop_pending_updates=True)
+        setup_bot()
+        while True:
+            try:
+                bot.infinity_polling(skip_pending=True, timeout=30, long_polling_timeout=25)
+            except Exception as err:
+                print(f"Polling retry after error: {err}")
+                time.sleep(3)
