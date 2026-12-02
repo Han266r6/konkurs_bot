@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: telegram-giveaway-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python new_bot.py
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_IDS
+        value: "6640701495"
